@@ -682,7 +682,7 @@ const mkM=(top,mid,hor,sc,sd,hs,hg,hi,sun,si,gl,fi,st,ff)=>({top:new THREE.Color
 const MOODS=[
  mkM(0x5b4aa0,0xe88aa8,0xffc690,0xffa659,[.55,.2,-.8],0xffb8a8,0x7a4a66,.6,0xffb070,1.05,.1,.55,0,52),
  mkM(0x04081e,0x0e1a40,0x232a58,0xbfd0ff,[-.5,.5,-.7],0x7a8ee0,0x34426a,.58,0x9db4ff,.38,.35,.95,1,46),
- mkM(0x4f9be0,0x9ccdee,0xd8ecf4,0xfff0c0,[.4,.8,.3],0xdff0ff,0x6a8a4e,.56,0xfff1d0,.95,0,0,0,56)];
+ mkM(0x4f9be0,0x9ccdee,0xd8ecf4,0xfff0c0,[.42,.5,-.75],0xdff0ff,0x6a8a4e,.56,0xfff1d0,.95,0,0,0,56)];
 const ICON=['🌅','🌙','☀️'];let mood=2;
 const cur={};for(const q in MOODS[2])cur[q]=MOODS[2][q].clone?MOODS[2][q].clone():MOODS[2][q];
 const nb=$('n');nb.textContent=ICON[mood];nb.onclick=()=>{fwStopForSky();setSky((mood+1)%3)};
@@ -1785,6 +1785,79 @@ extraUpd=(t,dt)=>{
 
 /* ================= VÒNG LẶP ================= */
 const dBtn=null;let last=performance.now();
+/* ================= TIA NẮNG + CHÓI LÓA ================= */
+const sunFx=(()=>{
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+  const gl=renderer.getContext(),canQ=renderer.capabilities.isWebGL2;
+  /* dò xem mặt trời có bị cây, nhà, núi che không (occlusion query) */
+  const pScene=new THREE.Scene(),pMesh=new THREE.Mesh(new THREE.CircleGeometry(.55,8),new THREE.MeshBasicMaterial({colorWrite:false,depthWrite:false,fog:false,side:THREE.DoubleSide}));
+  pMesh.frustumCulled=false;pScene.add(pMesh);
+  const OFF=[[0,0],[1,0],[-1,0],[0,1],[0,-1],[.7,.7],[-.7,.7],[.7,-.7],[-.7,-.7]];
+  const Q=OFF.map(()=>({q:canQ?gl.createQuery():null,busy:false,v:1}));
+  const u={p:{value:new THREE.Vector2()},asp:{value:1},col:{value:new THREE.Color()},ray:{value:0},glare:{value:0},t:T};
+  const fScene=new THREE.Scene(),fCam=new THREE.OrthographicCamera(-1,1,1,-1,0,1);
+  const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),new THREE.ShaderMaterial({uniforms:u,transparent:true,depthTest:false,depthWrite:false,blending:THREE.AdditiveBlending,
+   vertexShader:'varying vec2 v;void main(){v=position.xy;gl_Position=vec4(position.xy,0.,1.);}',
+   fragmentShader:`uniform vec2 p;uniform float asp,ray,glare,t;uniform vec3 col;varying vec2 v;
+float h(float n){return fract(sin(n*91.345)*47453.5453);}
+float nz(float x,float n){float i=floor(x),f=fract(x);f=f*f*(3.-2.*f);return mix(h(mod(i,n)),h(mod(i+1.,n)),f);}
+float disc(vec2 q,vec2 c,float r){float d=length(q-c)/r;return smoothstep(1.,.75,d)*(.45+.55*d*d);}
+void main(){
+ vec2 A=vec2(asp,1.),q=v*A,s=p*A,d=q-s;float r=length(d),a=atan(d.y,d.x)/6.2831853+.5;
+ /* tia nắng dài, lung linh */
+ float b=pow(nz(a*22.+t*.12,22.),3.)*.9+pow(nz(a*57.-t*.2,57.),5.)*.7;
+ float rays=b*exp(-r*1.25)*smoothstep(.03,.2,r);
+ /* lõi chói và quầng sáng */
+ float core=exp(-r*r*140.)*1.1+exp(-r*5.5)*.42+exp(-r*1.5)*.16;
+ vec3 c=col*(rays*.55*ray+core*glare);
+ /* vệt ngang và vòng halo */
+ c+=col*exp(-abs(d.y)*70.)*exp(-abs(d.x)*2.2)*.28*glare;
+ c+=vec3(.9,.75,1.)*exp(-pow((r-.46)*28.,2.))*.05*glare;
+ /* đốm lóe ống kính chạy qua tâm màn hình */
+ c+=glare*(vec3(1.,.6,.3)*disc(q,s*.45,.07)*.13+vec3(.4,1.,.6)*disc(q,s*.1,.035)*.14
+   +vec3(.4,.6,1.)*disc(q,-s*.35,.12)*.09+vec3(.8,.5,1.)*disc(q,-s*.7,.05)*.13+vec3(1.,.8,.4)*disc(q,-s*1.05,.19)*.06);
+ /* lóa mắt: cả khung hình hơi trắng đi khi nhìn gần mặt trời */
+ c+=col*glare*glare*.11*exp(-r*.6);
+ gl_FragColor=vec4(c,1.);}`}));
+  quad.frustumCulled=false;fScene.add(quad);
+  const sp=new V3(),fw=new V3(),rt=new V3(),up=new V3();
+  let vis=0,adapt=0;
+  return dt=>{
+    const day=clamp(1-cur.st*2.5,0,1),sd=cur.sd;
+    camera.getWorldDirection(fw);
+    const facing=fw.dot(sd);
+    sp.copy(sd).multiplyScalar(100).add(camera.position).project(camera);
+    const edge=Math.max(Math.abs(sp.x),Math.abs(sp.y)),on=facing>.2&&day>0&&edge<1.6;
+    if(!on){vis+=(0-vis)*Math.min(1,dt*5);adapt=vis;if(vis<.01)return}
+    renderer.autoClear=false;
+    if(on){
+      if(canQ){
+        rt.setFromMatrixColumn(camera.matrixWorld,0);up.setFromMatrixColumn(camera.matrixWorld,1);
+        let n=0,sum=0;
+        OFF.forEach((o,i)=>{const k=Q[i];
+          if(k.busy&&gl.getQueryParameter(k.q,gl.QUERY_RESULT_AVAILABLE)){k.v=gl.getQueryParameter(k.q,gl.QUERY_RESULT)?1:0;k.busy=false}
+          pMesh.position.copy(sd).multiplyScalar(110).add(camera.position).addScaledVector(rt,o[0]*1.8).addScaledVector(up,o[1]*1.8);
+          pMesh.quaternion.copy(camera.quaternion);
+          const x=sp.x+o[0]*.02,y=sp.y+o[1]*.02,inside=Math.abs(x)<.98&&Math.abs(y)<.98;
+          if(inside){sum+=k.v;n++}
+          if(inside&&!k.busy){gl.beginQuery(gl.ANY_SAMPLES_PASSED,k.q);renderer.render(pScene,camera);gl.endQuery(gl.ANY_SAMPLES_PASSED);k.busy=true}
+        });
+        /* mặt trời ngoài khung hình: giữ một ít ánh chói */
+        const target=n?sum/n:.55;
+        vis+=(target-vis)*Math.min(1,dt*9);
+      }else vis+=(1-vis)*Math.min(1,dt*9);
+    }
+    adapt+=(vis-adapt)*Math.min(1,dt*3);
+    const fade=clamp((1.6-edge)/.7,0,1)*clamp((facing-.2)/.5,0,1)*day;
+    u.p.value.set(sp.x,sp.y);u.asp.value=camera.aspect;
+    u.col.value.copy(cur.sun).lerp(cur.sc,.35);
+    u.ray.value=fade*(.15+.85*vis);
+    u.glare.value=on?fade*adapt*(.75+.25*clamp(1-edge,0,1)):0;
+    renderer.render(fScene,fCam);
+    renderer.autoClear=true;
+  };
+})();
+
 function loop(t){
   requestAnimationFrame(loop);
   const dt=Math.min(.05,(t-last)/1000);last=t;T.value=t/1000;
@@ -1849,7 +1922,7 @@ function loop(t){
   }
   fwUpd(t/1000,dt);
   if(seat){px=seat.x;pz=seat.z;camera.position.set(px,seat.y,pz);camY=seat.y}
-  extraUpd(t,dt);kitoUpd(t,dt);renderer.render(scene,camera);
+  extraUpd(t,dt);kitoUpd(t,dt);renderer.render(scene,camera);sunFx(dt);
 }
 requestAnimationFrame(loop);
 })();
